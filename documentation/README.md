@@ -1,0 +1,114 @@
+# documentation — نقشهٔ اسناد پروژه `ps3_HEVC`
+
+> هر ایجنت قبل از هر کاری این فایل را می‌خواند. قوانین کامل در [`../agent.md`](../agent.md) است.
+
+## ساختار
+
+```
+documentation/
+├── README.md                     ← همین فایل (راهنما و فهرست)
+├── project/
+│   └── ps3-hevc-spe-roadmap.md   ← نقشهٔ معماری مرجع (FROZEN)
+├── adr/                          ← تصمیم‌های معماری (زنده)
+│   ├── 0000-template.md
+│   └── ADR-0001-...md
+└── handover/                     ← گزارش پیاده‌سازی (فقط افزودنی)
+    ├── 0000-template.md
+    └── HO-0001-...md
+```
+
+## ترتیب مطالعهٔ اجباری
+
+1. `agent.md` (ریشهٔ ریپو)
+2. همین فایل
+3. `project/ps3-hevc-spe-roadmap.md`
+4. `adr/` — به ترتیب شماره، وضعیت `Accepted` و `Superseded` را جدی بگیر
+5. `handover/` — از جدیدترین به قدیمی‌تر
+
+## قواعد نام‌گذاری
+
+| نوع | الگو | مثال |
+|---|---|---|
+| نقشهٔ معماری | `project/ps3-hevc-spe-roadmap.md` | — |
+| ADR | `ADR-XXXX-<kebab-title>.md` | `ADR-0003-ppe-spe-work-split.md` |
+| Handover | `HO-XXXX-<kebab-title>.md` | `HO-0002-skeleton-codec.md` |
+
+- شماره‌ها چهاررقمی، پیوسته و **هرگز بازاستفاده نمی‌شوند**.
+- شمارهٔ بعدی = بزرگ‌ترین شمارهٔ موجود + ۱.
+- فایل‌های `0000-template.md` در شمارش حساب نمی‌شوند.
+
+## نقشهٔ معماری (FROZEN)
+
+`project/ps3-hevc-spe-roadmap.md` تنها مرجع معماری است: دامنه، ساختار مخزن، WPها، گیت‌ها و بودجهٔ منابع.
+
+- تغییر محتوای معماری آن **ممنوع** است.
+- اگر واقعیت فنی با آن نخواند، ADR جدید بنویس و با مالک پروژه تصمیم بگیر.
+- به‌روزرسانی‌های غیرمعماری (مثلاً اصلاح غلط تایپی) هم فقط با تأیید مالک.
+
+## ADR — گزارش تصمیم معماری
+
+هر ADR باید این بخش‌ها را داشته باشد:
+
+```
+# ADR-XXXX: عنوان
+- Status: Proposed | Accepted | Superseded by ADR-YYYY | Deprecated
+- Date: YYYY-MM-DD
+- Deciders: ...
+- Related: roadmap §X / ADR-YYYY
+- Supersedes: — (یا ADR-YYYY)
+
+## Context
+## Decision
+## Consequences
+## Alternatives considered
+## Review trigger
+```
+
+- ADR **زنده** است: تغییر تصمیم = ADR جدید + علامت `Superseded` روی قبلی. متن قبلی را بازنویسی نکن.
+- هر ADR باید «چه چیزی را رد کردیم و چرا» را نگه دارد.
+
+## Handover — گزارش پیاده‌سازی
+
+هر تغییر (حتی کوچک) یک فایل جدا می‌گیرد. الگو:
+
+```
+# HO-XXXX: عنوان
+- Date: YYYY-MM-DD
+- Branch: ps3_HEVC
+- Commits: <sha> ...
+- WP/Gate: WPx / Gx
+- ADR: ADR-YYYY (یا —)
+
+## Scope
+## What changed (files)
+## Verification (commands + results)
+## Tests not run (reason)
+## Parallel-path check
+## Skills used
+## Open items / next step
+```
+
+## فهرست ADRها
+
+| شماره | عنوان | وضعیت |
+|---|---|---|
+| [ADR-0001](adr/ADR-0001-stay-on-cex-4.93.md) | ماندن روی CEX 4.93 (تبدیل به DEX لازم نیست) | Accepted |
+| [ADR-0002](adr/ADR-0002-movian-as-host-shell.md) | Movian Next به‌عنوان پوستهٔ میزبان و ثبت کدک prio 500 | Accepted |
+| [ADR-0003](adr/ADR-0003-ppe-spe-work-split.md) | تقسیم کار PPE/SPE و مدل زمان‌بندی | Accepted |
+| [ADR-0004](adr/ADR-0004-rsx-scope-v1-output-only.md) | دامنهٔ RSX در v1: فقط خروجی و رنگ | Accepted |
+| [ADR-0005](adr/ADR-0005-8bit-first-10bit-phase2.md) | اول ۸بیت، ۱۰بیت فاز دوم با کرنل پارامتری | Accepted |
+| [ADR-0006](adr/ADR-0006-repo-and-docs-workflow.md) | راهبرد ریپو، برنچ و گردش‌کار مستندات | Accepted |
+
+## فهرست Handoverها
+
+| شماره | عنوان | تاریخ |
+|---|---|---|
+| [HO-0001](handover/HO-0001-bootstrap-fork-and-docs.md) | راه‌اندازی fork، برنچ `ps3_HEVC` و ساختار مستندات | 2026-12-11 |
+
+## افزودن سند جدید
+
+1. از الگوی `0000-template.md` کپی بگیر.
+2. شمارهٔ بعدی را بده.
+3. فایل را در پوشهٔ درست بگذار.
+4. جدول فهرست همین فایل را به‌روز کن.
+5. در Handover مربوطه به آن اشاره کن.
