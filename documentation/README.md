@@ -104,6 +104,7 @@ documentation/
 | شماره | عنوان | تاریخ |
 |---|---|---|
 | [HO-0001](handover/HO-0001-bootstrap-fork-and-docs.md) | راه‌اندازی fork، برنچ `ps3_HEVC` و ساختار مستندات | 2026-12-11 |
+| [HO-0002](handover/HO-0002-remove-stray-private-repo.md) | حذف ریپوی خالی باقی‌مانده | 2026-12-11 |
 
 ## افزودن سند جدید
 
