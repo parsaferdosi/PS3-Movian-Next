@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-12
 - **Branch:** `ps3_HEVC`
-- **Commits:** `<pending>`
+- **Commits:** `8ee20a707` fix(telemetry): report measurements honestly and cover software decode
 - **WP/Gate:** ابزار توسعه / پیشنیاز اندازهگیری WP3–WP7 / —
 - **ADR:** ADR-0007 (همان ADR بازبینی شد، مطابق قانون اصلاحشدهٔ `agent.md`)
 - **Skills used:** `ponytail-review` (بازبینی با معیار correct/safe/lean)، `ponytail` (کمترین تغییر کافی، حذف لایهٔ اضافی)، `verification-loop` (بیلد + غربال warning).
