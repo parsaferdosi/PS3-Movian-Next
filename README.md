@@ -165,10 +165,13 @@ Movian Next features a single-command SDK bootstrap and compilation workflow:
 git clone https://github.com/Cruslan/PS3-Movian-Next.git
 cd PS3-Movian-Next
 
-# 2. Bootstrap the patched PSL1GHT v2 SDK from Cruslan/ps3dev (nightly-2026-11-05) into ./ps3dev
+# 2. Fetch in-tree third-party submodules (gumbo-parser, rtmpdump)
+git submodule update --init --recursive
+
+# 3. Bootstrap the patched PSL1GHT v2 SDK from Cruslan/ps3dev (nightly-2026-11-05) into ./ps3dev
 make prepare
 
-# 3. Build the complete application and PS3 packages
+# 4. Build the complete application and PS3 packages
 make -j$(nproc) all
 ```
 
