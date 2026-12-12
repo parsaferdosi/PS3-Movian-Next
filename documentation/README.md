@@ -64,7 +64,11 @@ documentation/
 ## Review trigger
 ```
 
-- ADR **زنده** است: تغییر تصمیم = ADR جدید + علامت `Superseded` روی قبلی. متن قبلی را بازنویسی نکن.
+- ADR **زنده** است، ولی دو نوع تغییر دارد:
+  - **تغییر تصمیم معماری** → ADR جدید + علامت `Superseded` روی قبلی؛ متن تصمیم قبلی بازنویسی نمیشود.
+  - **تصحیح/اصلاح بدون تغییر تصمیم** (مثلاً اصلاح دقت معیارها یا رفع تناقض با کد) → همان ADR ویرایش
+    میشود و تاریخ بازبینی در فیلد `Date` قید میگردد. ADR جدید لازم نیست.
+- معیار: «آیا تصمیم اتخاذشده عوض شد؟» اگر بله → ADR جدید؛ اگر خیر → ویرایش همان ADR.
 - هر ADR باید «چه چیزی را رد کردیم و چرا» را نگه دارد.
 
 ## Handover — گزارش پیاده‌سازی
@@ -98,7 +102,7 @@ documentation/
 | [ADR-0004](adr/ADR-0004-rsx-scope-v1-output-only.md) | دامنهٔ RSX در v1: فقط خروجی و رنگ | Accepted |
 | [ADR-0005](adr/ADR-0005-8bit-first-10bit-phase2.md) | اول ۸بیت، ۱۰بیت فاز دوم با کرنل پارامتری | Accepted |
 | [ADR-0006](adr/ADR-0006-repo-and-docs-workflow.md) | راهبرد ریپو، برنچ و گردش‌کار مستندات | Accepted |
-| [ADR-0007](adr/ADR-0007-per-video-telemetry-log.md) | لاگ تلمتری هر ویدیو روی PS3 (PPU/SPE، فریم‌تایم و ردیابی رویداد) | Accepted |
+| [ADR-0007](adr/ADR-0007-per-video-telemetry-log.md) | لاگ تلمتری هر ویدیو روی PS3 (زمان مراحل، فریم‌تایم و ردیابی رویداد) | Accepted، بازبینی ۲۰۲۶-۱۲-۱۲ |
 
 ## فهرست Handoverها
 
@@ -107,6 +111,7 @@ documentation/
 | [HO-0001](handover/HO-0001-bootstrap-fork-and-docs.md) | راه‌اندازی fork، برنچ `ps3_HEVC` و ساختار مستندات | 2026-12-11 |
 | [HO-0002](handover/HO-0002-remove-stray-private-repo.md) | حذف ریپوی خالی باقی‌مانده | 2026-12-11 |
 | [HO-0003](handover/HO-0003-per-video-telemetry.md) | تلمتری هر ویدیو روی PS3 (PPU/SPE، فریم‌تایم، ردیابی رویداد) | 2026-12-12 |
+| [HO-0004](handover/HO-0004-telemetry-metric-accuracy.md) | بازبینی دقت Telemetry: حذف درصدها، پوشش libav، اصلاح همزمانی | 2026-12-12 |
 
 ## افزودن سند جدید
 

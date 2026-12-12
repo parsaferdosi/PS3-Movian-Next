@@ -27,16 +27,23 @@ struct media_pipe;
  * playback session writes a human-readable log next to the media file (or into
  * the application cache for non-local URLs) containing:
  *
- *   - a one-line-per-second summary (frame timing, PPU/SPE estimates, state),
- *   - min/avg/max aggregates with timestamps for frame time and CPU load,
+ *   - a one-line-per-second summary of measured stage timings and state,
+ *   - min/avg/max aggregates with timestamps for those timings,
  *   - a line-by-line event trace of the demux/decode/present pipeline.
  *
- * PPU load is measured by instrumenting the real busy time of the pipeline
- * stages (UI draw, flip, AU submission, audio decode). The PlayStation 3
- * exposes no user-space CPU%/SPE% counter, so percent values are derived from
- * these timings. SPE load is derived from the serialized cellVdec AUDONE wait
- * and is therefore a *lower bound*; future SPU kernels can report exact busy
- * cycles through ps3_telemetry_spu_report().
+ * Accuracy contract (see ADR-0007):
+ *
+ * - Every reported *_us value is wall-clock time spent inside the named
+ *   function, measured with mftb(). Stages may run in different threads and
+ *   overlap, so they must NOT be added together.
+ * - PPU and SPE **utilization is not measured**. PS3 GameOS exposes no valid
+ *   user-space CPU%/SPE% counter. No percentage is reported or derived.
+ * - audone_wait_us is the latency from AU submit to the AUDONE callback
+ *   (queueing + scheduling + callback delay + SPE work). It is NOT SPE busy
+ *   time and NOT SPE utilization.
+ * - ps3_telemetry_spu_report() records cycles reported by a cooperating SPU
+ *   kernel. No such kernel exists yet; the raw value is reported as-is, never
+ *   converted into a utilization percentage.
  */
 
 typedef enum {
@@ -90,10 +97,12 @@ void ps3_telemetry_vdec_reset(void);
 int  ps3_telemetry_vdec_is_hw(void);
 void ps3_telemetry_vdec_open(int codec_id, int spu_threads, int is_1080p60);
 
-/* One access unit submitted to cellVdec. submit_us is PPU time inside
- * vdecDecodeAu(); audone_us is the serialized SPU wait (lower bound). */
+/* One access unit submitted to cellVdec.
+ *   submit_us  = wall time inside vdecDecodeAu() on this thread.
+ *   audone_wait_us = submit -> AUDONE callback latency; includes queueing,
+ *                    scheduling and callback delay. NOT SPE busy time. */
 void ps3_telemetry_vdec_au(uint32_t bytes, int skipped, uint32_t submit_us,
-                           uint32_t audone_us);
+                           uint32_t audone_wait_us);
 
 /* One decoded picture accepted from cellVdec (latency = submit -> picture). */
 void ps3_telemetry_vdec_pic(uint32_t latency_us, int queue_len);
@@ -107,7 +116,24 @@ void ps3_telemetry_audio_underrun(void);
 void ps3_telemetry_avdiff(int code, int64_t diff_us);
 void ps3_telemetry_frame_drop(int reason);
 
-/* Exact busy accounting from a co-operating SPU kernel. */
+/* Software video decode (libavcodec) instrumentation. Called once per packet
+ * and once at end-of-stream; all arguments are accumulated by the caller so
+ * the decoder hot loop emits at most one call per packet.
+ *   send_us/recv_us/drain_us = wall time inside the named avcodec call,
+ *   packets/frames/errors   = counts since the previous call,
+ *   eof                     = non-zero for the final drain report.
+ * No event is emitted per operation; only the aggregates are stored. */
+void ps3_telemetry_lavc(uint32_t send_us, uint32_t recv_us, uint32_t drain_us,
+                        uint32_t packets, uint32_t frames, uint32_t errors,
+                        int eof);
+
+/* Raw cycle accounting from a co-operating SPU kernel.
+ *   busy_cycles = total active cycles of all n_spus workers of this group
+ *                 over the interval since the previous report,
+ *   n_spus      = number of workers those cycles were summed over.
+ * The value is stored in microseconds (cycles / 3.2 GHz) and reported raw.
+ * SPE utilization is deliberately NOT computed: no in-tree caller exists and
+ * there is no verified cross-SPE cycle counter on this platform. */
 void ps3_telemetry_spu_report(int group_id, const char *name, int n_spus,
                               uint64_t busy_cycles, uint64_t frames);
 

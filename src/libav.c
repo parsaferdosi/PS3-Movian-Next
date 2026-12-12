@@ -29,6 +29,7 @@
 #include "fileaccess/fa_libav.h"
 #include "video/video_decoder.h"
 #include "video/video_settings.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 #if ENABLE_VDPAU
 #include "video/vdpau.h"
@@ -295,6 +296,56 @@ libav_video_flush(media_codec_t *mc, video_decoder_t *vd)
 
 
 /**
+ * Telemetry for the software video decoder. The caller accumulates timings
+ * and counts locally and emits one aggregate per packet (or one per drain),
+ * so the decode loop never blocks on I/O and never logs one event per frame.
+ * All timings are skipped when telemetry is disabled.
+ */
+typedef struct {
+  uint32_t send_us;
+  uint32_t recv_us;
+  uint32_t drain_us;
+  uint32_t frames;
+  uint32_t errors;
+} tel_lavc_acc_t;
+
+static int64_t
+tel_lavc_ts(int on)
+{
+  return on ? arch_get_ts() : 0;
+}
+
+static void
+tel_lavc_time(uint32_t *dst, int on, int64_t t0)
+{
+  int64_t d;
+
+  if(!on)
+    return;
+  d = arch_get_ts() - t0;
+  if(d < 0)
+    d = 0;
+  if(d > 1000000)
+    d = 1000000;
+  *dst += (uint32_t)d;
+}
+
+static void
+tel_lavc_error(tel_lavc_acc_t *a, int on, int ret)
+{
+  if(on && ret < 0 && ret != AVERROR(EAGAIN) && ret != AVERROR_EOF)
+    a->errors++;
+}
+
+static void
+tel_lavc_report(const tel_lavc_acc_t *a, uint32_t packets, int eof)
+{
+  if(ps3_telemetry_active())
+    ps3_telemetry_lavc(a->send_us, a->recv_us, a->drain_us,
+                       packets, a->frames, a->errors, eof);
+}
+
+/**
  * Drains all delayed/buffered frames from the decoder at end-of-stream or discontinuity.
  *
  * In modern FFmpeg, passing a NULL packet (or sending a NULL packet via avcodec_send_packet)
@@ -314,25 +365,38 @@ libav_video_eof(media_codec_t *mc, video_decoder_t *vd,
   AVCodecContext *ctx = mc->ctx;
   AVFrame *frame = vd->vd_frame;
   int t;
+  int ret;
+  const int tel_on = ps3_telemetry_active();
+  tel_lavc_acc_t tel_acc = {0};
+  int64_t t0;
 
   if(ctx == NULL)
     return;
 
   /* Enter draining mode by sending a NULL packet */
-  avcodec_send_packet(ctx, NULL);
+  t0 = tel_lavc_ts(tel_on);
+  ret = avcodec_send_packet(ctx, NULL);
+  tel_lavc_time(&tel_acc.drain_us, tel_on, t0);
+  tel_lavc_error(&tel_acc, tel_on, ret);
 
   while(1) {
     avgtime_start(&vd->vd_decode_time);
 
     /* Fetch next available reconstructed frame from the draining queue */
-    int ret = avcodec_receive_frame(ctx, frame);
+    t0 = tel_lavc_ts(tel_on);
+    ret = avcodec_receive_frame(ctx, frame);
+    tel_lavc_time(&tel_acc.drain_us, tel_on, t0);
 
     t = avgtime_stop(&vd->vd_decode_time, mq->mq_prop_decode_avg,
                      mq->mq_prop_decode_peak);
 
     /* Non-zero return indicates either AVERROR_EOF or no more frames available */
-    if(ret != 0)
+    if(ret != 0) {
+      tel_lavc_error(&tel_acc, tel_on, ret);
       break;
+    }
+    if(tel_on)
+      tel_acc.frames++;
 
     /* In modern FFmpeg, pkt->opaque is copied to frame->opaque under AV_CODEC_FLAG_COPY_OPAQUE */
     uintptr_t reorder_idx = ((uintptr_t)frame->opaque) & VIDEO_DECODER_REORDER_MASK;
@@ -345,6 +409,7 @@ libav_video_eof(media_codec_t *mc, video_decoder_t *vd,
 
   /* Reset codec state after complete draining */
   avcodec_flush_buffers(ctx);
+  tel_lavc_report(&tel_acc, 0, 1);
 }
 
 #include "misc/minmax.h"
@@ -371,6 +436,9 @@ libav_decode_video(struct media_codec *mc, struct video_decoder *vd,
   AVCodecContext *ctx = mc->ctx;
   AVFrame *frame = vd->vd_frame;
   int t;
+  const int tel_on = ps3_telemetry_active();
+  tel_lavc_acc_t tel_acc = {0};
+  int64_t t0;
 
   if(mb->mb_flush)
     libav_video_eof(mc, vd, mq);
@@ -388,18 +456,27 @@ libav_decode_video(struct media_codec *mc, struct video_decoder *vd,
   avgtime_start(&vd->vd_decode_time);
 
   /* Send packet to decoder */
+  t0 = tel_lavc_ts(tel_on);
   int ret = avcodec_send_packet(ctx, &mb->mb_pkt);
+  tel_lavc_time(&tel_acc.send_us, tel_on, t0);
+  tel_lavc_error(&tel_acc, tel_on, ret);
   if(ret == AVERROR(EAGAIN)) {
     /*
      * Decoder internal input queue is saturated. Drain available decoded frames
      * first to free internal decoder slots, then retry packet submission.
      */
     while(1) {
+      t0 = tel_lavc_ts(tel_on);
       ret = avcodec_receive_frame(ctx, frame);
+      tel_lavc_time(&tel_acc.recv_us, tel_on, t0);
       t = avgtime_stop(&vd->vd_decode_time, mq->mq_prop_decode_avg,
                        mq->mq_prop_decode_peak);
-      if(ret != 0)
+      if(ret != 0) {
+        tel_lavc_error(&tel_acc, tel_on, ret);
         break;
+      }
+      if(tel_on)
+        tel_acc.frames++;
 
       mp_set_mq_meta(mq, ctx->codec, ctx);
 
@@ -411,22 +488,32 @@ libav_decode_video(struct media_codec *mc, struct video_decoder *vd,
       av_frame_unref(frame);
       avgtime_start(&vd->vd_decode_time);
     }
+    t0 = tel_lavc_ts(tel_on);
     ret = avcodec_send_packet(ctx, &mb->mb_pkt);
+    tel_lavc_time(&tel_acc.send_us, tel_on, t0);
+    tel_lavc_error(&tel_acc, tel_on, ret);
   }
 
   if(ret < 0 && ret != AVERROR_EOF) {
     avgtime_stop(&vd->vd_decode_time, mq->mq_prop_decode_avg, mq->mq_prop_decode_peak);
+    tel_lavc_report(&tel_acc, 1, 0);
     return;
   }
 
   /* Receive all decoded frames resulting from this packet */
   while(1) {
+    t0 = tel_lavc_ts(tel_on);
     ret = avcodec_receive_frame(ctx, frame);
+    tel_lavc_time(&tel_acc.recv_us, tel_on, t0);
     t = avgtime_stop(&vd->vd_decode_time, mq->mq_prop_decode_avg,
 		     mq->mq_prop_decode_peak);
 
-    if(ret != 0)
+    if(ret != 0) {
+      tel_lavc_error(&tel_acc, tel_on, ret);
       break;
+    }
+    if(tel_on)
+      tel_acc.frames++;
 
     mp_set_mq_meta(mq, ctx->codec, ctx);
 
@@ -440,6 +527,7 @@ libav_decode_video(struct media_codec *mc, struct video_decoder *vd,
     /* Restart timer for next potential frame in this packet */
     avgtime_start(&vd->vd_decode_time);
   }
+  tel_lavc_report(&tel_acc, 1, 0);
 }
 
 

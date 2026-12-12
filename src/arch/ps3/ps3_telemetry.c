@@ -47,7 +47,7 @@
 #define TEL_EV_RING        512
 #define TEL_EV_MSG         152
 #define TEL_MAX_BYTES      (2 * 1024 * 1024)
-#define TEL_BURST_MS       10000   /* how long a stall keeps burst mode on */
+#define TEL_STALL_MARK_MS  10000   /* how long a stall stays marked in the report */
 
 /* Implemented in glw_ps3.c (RSX extent pool, values in 16-byte blocks). */
 void glw_ps3_get_extent_stats(int *total_kb, int *avail_kb, int *fragments);
@@ -77,16 +77,18 @@ typedef struct tel_event {
 typedef struct tel_snap {
   tel_stat_t draw, flip, wait, frame;
   tel_stat_t vdec_submit, vdec_wait, pic_lat, audio;
+  tel_stat_t lavc_send, lavc_recv, lavc_drain;
   uint64_t vdec_au, vdec_skip, vdec_pic, vdec_drop;
   uint64_t audio_frames, audio_underrun;
-  uint64_t spu_busy_us;
+  uint64_t lavc_packets, lavc_frames, lavc_errors, lavc_eof;
+  uint64_t spu_reported_us;
   uint32_t glw_frames;
-  uint32_t ppu_pct, spe_pct;
   int64_t dt_us;
 } tel_snap_t;
 
+static atomic_t tel_active;
+
 static struct {
-  volatile int active;
   int inited;
   int truncated;
   void *fh;
@@ -97,7 +99,7 @@ static struct {
   int64_t last_sec_us;
   int64_t last_frame_us;
   uint32_t sec;
-  uint32_t burst_until_ms;
+  uint32_t stall_mark_until_ms;
 
   /* Video identity (copied at begin) */
   char url[512];
@@ -115,18 +117,21 @@ static struct {
   /* Current second */
   tel_stat_t s_draw, s_flip, s_wait, s_frame;
   tel_stat_t s_vdec_submit, s_vdec_wait, s_pic_lat, s_audio;
+  tel_stat_t s_lavc_send, s_lavc_recv, s_lavc_drain;
   uint64_t s_vdec_au, s_vdec_skip, s_vdec_pic, s_vdec_drop;
   uint64_t s_audio_frames, s_audio_underrun;
-  uint64_t s_spu_busy_us;
+  uint64_t s_lavc_packets, s_lavc_frames, s_lavc_errors, s_lavc_eof;
+  uint64_t s_spu_reported_us;
   uint32_t s_glw_frames;
 
   /* Whole session */
   tel_stat_t t_draw, t_flip, t_wait, t_frame;
   tel_stat_t t_vdec_submit, t_vdec_wait, t_pic_lat, t_audio;
-  tel_stat_t t_ppu, t_spe;
+  tel_stat_t t_lavc_send, t_lavc_recv, t_lavc_drain;
   uint64_t t_vdec_au, t_vdec_skip, t_vdec_pic, t_vdec_drop;
   uint64_t t_audio_frames, t_audio_underrun;
-  uint64_t t_spu_busy_us;
+  uint64_t t_lavc_packets, t_lavc_frames, t_lavc_errors, t_lavc_eof;
+  uint64_t t_spu_reported_us;
   uint64_t t_glw_frames;
 
   /* Live state for the report */
@@ -393,6 +398,8 @@ tel_open_in(const char *dir, const char *stem)
     if(fa_stat(path, &fs, errbuf, sizeof(errbuf)))
       break; /* does not exist */
   }
+  if(n == 100)
+    return -1; /* all collision suffixes already exist */
 
   fh = fa_open_ex(path, errbuf, sizeof(errbuf), FA_WRITE, NULL);
   if(fh == NULL)
@@ -461,11 +468,16 @@ ps3_telemetry_event(ps3_telem_cat_t cat, const char *fmt, ...)
   va_list ap;
   int w, r, n;
 
-  if(!ps3_tel.active)
-    return;
-
+  /* The lock is taken first, then the session flag is checked while holding
+   * it. ps3_telemetry_end() clears the flag before it drains the ring under
+   * this same lock, so no event can land in a finalized session. */
   if(hts_mutex_trylock(&tel_ev_mutex)) {
     atomic_inc(&tel_ev_dropped);
+    return;
+  }
+
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_ev_mutex);
     return;
   }
 
@@ -493,16 +505,16 @@ ps3_telemetry_event(ps3_telem_cat_t cat, const char *fmt, ...)
   hts_mutex_unlock(&tel_ev_mutex);
 }
 
+/* Caller must hold tel_ev_mutex. Copy a batch out of the ring, release the
+ * lock, then write. Writers only ever trylock, so a slow disk cannot block
+ * the decoder: it just drops events while the drain holds the lock. */
 static void
-tel_drain_events(void)
+tel_drain_events_locked(void)
 {
   for(;;) {
     tel_event_t copy[48];
     int n = 0;
     int w, r, i;
-
-    if(hts_mutex_trylock(&tel_ev_mutex))
-      return;
 
     w = atomic_get(&tel_ev_write);
     r = atomic_get(&tel_ev_read);
@@ -514,17 +526,37 @@ tel_drain_events(void)
       r++;
     }
     atomic_set(&tel_ev_read, r);
-    hts_mutex_unlock(&tel_ev_mutex);
 
     if(n == 0)
       return;
 
+    hts_mutex_unlock(&tel_ev_mutex);
     for(i = 0; i < n; i++) {
       char ts[24];
       tel_rel(copy[i].t_ms, ts, sizeof(ts));
       tel_printf("[%s] %-7s %s\n", ts, tel_cat_str(copy[i].cat), copy[i].msg);
     }
+    hts_mutex_lock(&tel_ev_mutex);
   }
+}
+
+static void
+tel_drain_events(void)
+{
+  if(hts_mutex_trylock(&tel_ev_mutex))
+    return;
+  tel_drain_events_locked();
+  hts_mutex_unlock(&tel_ev_mutex);
+}
+
+/* Final drain: blocking on the leaf lock is safe (producers hold it only for
+ * a vsnprintf) and guarantees no accepted event is lost at session end. */
+static void
+tel_drain_events_final(void)
+{
+  hts_mutex_lock(&tel_ev_mutex);
+  tel_drain_events_locked();
+  hts_mutex_unlock(&tel_ev_mutex);
 }
 
 /* ------------------------------------------------------------------ */
@@ -536,8 +568,11 @@ tel_stall(const char *why)
 {
   uint32_t now_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
 
-  if(ps3_tel.burst_until_ms < now_ms + TEL_BURST_MS)
-    ps3_tel.burst_until_ms = now_ms + TEL_BURST_MS;
+  /* This marks a stall in the report; it does NOT change sampling rate. */
+  hts_mutex_lock(&tel_mutex);
+  if(ps3_tel.stall_mark_until_ms < now_ms + TEL_STALL_MARK_MS)
+    ps3_tel.stall_mark_until_ms = now_ms + TEL_STALL_MARK_MS;
+  hts_mutex_unlock(&tel_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_STALL, "STALL: %s", why);
 }
@@ -551,6 +586,7 @@ tel_sample_state(void)
 {
   gcmControlRegister volatile *ctrl = gcmGetControlRegister();
 
+  hts_mutex_lock(&tel_mutex);
   ps3_tel.fifo_get_prev = ps3_tel.fifo_get;
   ps3_tel.fifo_get = ctrl ? (int)ctrl->get : 0;
   ps3_tel.fifo_put = ctrl ? (int)ctrl->put : 0;
@@ -577,6 +613,7 @@ tel_sample_state(void)
     ps3_tel.sys_total_kb = meminfo.total / 1024;
     ps3_tel.sys_avail_kb = meminfo.avail / 1024;
   }
+  hts_mutex_unlock(&tel_mutex);
 }
 
 /* Take a snapshot of the current second, fold it into the session totals and
@@ -584,11 +621,6 @@ tel_sample_state(void)
 static void
 tel_capture_locked(uint32_t dt_us, tel_snap_t *sn)
 {
-  uint32_t rel_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
-  uint64_t busy;
-  uint64_t spu;
-  uint32_t ppu, spe;
-
   memset(sn, 0, sizeof(*sn));
 
   sn->draw        = ps3_tel.s_draw;
@@ -599,24 +631,25 @@ tel_capture_locked(uint32_t dt_us, tel_snap_t *sn)
   sn->vdec_wait   = ps3_tel.s_vdec_wait;
   sn->pic_lat     = ps3_tel.s_pic_lat;
   sn->audio       = ps3_tel.s_audio;
+  sn->lavc_send   = ps3_tel.s_lavc_send;
+  sn->lavc_recv   = ps3_tel.s_lavc_recv;
+  sn->lavc_drain  = ps3_tel.s_lavc_drain;
   sn->vdec_au     = ps3_tel.s_vdec_au;
   sn->vdec_skip   = ps3_tel.s_vdec_skip;
   sn->vdec_pic    = ps3_tel.s_vdec_pic;
   sn->vdec_drop   = ps3_tel.s_vdec_drop;
   sn->audio_frames   = ps3_tel.s_audio_frames;
   sn->audio_underrun = ps3_tel.s_audio_underrun;
-  sn->spu_busy_us = ps3_tel.s_spu_busy_us;
+  sn->lavc_packets   = ps3_tel.s_lavc_packets;
+  sn->lavc_frames    = ps3_tel.s_lavc_frames;
+  sn->lavc_errors    = ps3_tel.s_lavc_errors;
+  sn->lavc_eof       = ps3_tel.s_lavc_eof;
+  sn->spu_reported_us = ps3_tel.s_spu_reported_us;
   sn->glw_frames  = ps3_tel.s_glw_frames;
   sn->dt_us       = dt_us;
 
-  busy = sn->draw.sum + sn->flip.sum + sn->vdec_submit.sum + sn->audio.sum;
-  spu  = sn->vdec_wait.sum + sn->spu_busy_us;
-
-  ppu = dt_us ? (uint32_t)(busy * 100 / dt_us) : 0;
-  spe = dt_us ? (uint32_t)(spu  * 100 / dt_us) : 0;
-
-  sn->ppu_pct = MIN(ppu, 100);
-  sn->spe_pct = MIN(spe, 100);
+  /* No utilization is computed: stage times can overlap across threads and
+   * PS3 exposes no valid per-core/SPE busy-time counter. */
 
   /* Fold raw buckets into the session */
   stat_fold(&ps3_tel.t_draw, &sn->draw);
@@ -627,6 +660,9 @@ tel_capture_locked(uint32_t dt_us, tel_snap_t *sn)
   stat_fold(&ps3_tel.t_vdec_wait, &sn->vdec_wait);
   stat_fold(&ps3_tel.t_pic_lat, &sn->pic_lat);
   stat_fold(&ps3_tel.t_audio, &sn->audio);
+  stat_fold(&ps3_tel.t_lavc_send, &sn->lavc_send);
+  stat_fold(&ps3_tel.t_lavc_recv, &sn->lavc_recv);
+  stat_fold(&ps3_tel.t_lavc_drain, &sn->lavc_drain);
 
   ps3_tel.t_vdec_au       += sn->vdec_au;
   ps3_tel.t_vdec_skip     += sn->vdec_skip;
@@ -634,11 +670,12 @@ tel_capture_locked(uint32_t dt_us, tel_snap_t *sn)
   ps3_tel.t_vdec_drop     += sn->vdec_drop;
   ps3_tel.t_audio_frames  += sn->audio_frames;
   ps3_tel.t_audio_underrun+= sn->audio_underrun;
-  ps3_tel.t_spu_busy_us   += sn->spu_busy_us;
+  ps3_tel.t_lavc_packets  += sn->lavc_packets;
+  ps3_tel.t_lavc_frames   += sn->lavc_frames;
+  ps3_tel.t_lavc_errors   += sn->lavc_errors;
+  ps3_tel.t_lavc_eof      += sn->lavc_eof;
+  ps3_tel.t_spu_reported_us += sn->spu_reported_us;
   ps3_tel.t_glw_frames    += sn->glw_frames;
-
-  stat_add(&ps3_tel.t_ppu, sn->ppu_pct, rel_ms);
-  stat_add(&ps3_tel.t_spe, sn->spe_pct, rel_ms);
 
   /* Reset per-second buckets */
   stat_reset(&ps3_tel.s_draw);
@@ -649,11 +686,16 @@ tel_capture_locked(uint32_t dt_us, tel_snap_t *sn)
   stat_reset(&ps3_tel.s_vdec_wait);
   stat_reset(&ps3_tel.s_pic_lat);
   stat_reset(&ps3_tel.s_audio);
+  stat_reset(&ps3_tel.s_lavc_send);
+  stat_reset(&ps3_tel.s_lavc_recv);
+  stat_reset(&ps3_tel.s_lavc_drain);
 
   ps3_tel.s_vdec_au = ps3_tel.s_vdec_skip = ps3_tel.s_vdec_pic = 0;
   ps3_tel.s_vdec_drop = 0;
   ps3_tel.s_audio_frames = ps3_tel.s_audio_underrun = 0;
-  ps3_tel.s_spu_busy_us = 0;
+  ps3_tel.s_lavc_packets = ps3_tel.s_lavc_frames = 0;
+  ps3_tel.s_lavc_errors = ps3_tel.s_lavc_eof = 0;
+  ps3_tel.s_spu_reported_us = 0;
   ps3_tel.s_glw_frames = 0;
 }
 
@@ -693,8 +735,16 @@ tel_write_header_locked(void)
                tel_speaker_name(ps3_tel.audio_mode));
   else
     tel_printf("# audio     : configured after start (see AUDIO events)\n");
-  tel_printf("# units     : us=microseconds | ppu%%=(draw+flip+vdec submit+audio"
-             " busy)/elapsed | spe%%=cellVdec AUDONE lower bound\n");
+  tel_printf("# units     : all *_us are wall-clock microseconds (mftb) of the"
+             " named stage\n");
+  tel_printf("# accuracy  : PPU/SPE utilization is NOT measured on PS3 (no valid"
+             " user-space counter)\n");
+  tel_printf("#             stage times may overlap across threads; do not sum"
+             " them into a CPU total\n");
+  tel_printf("#             audone_wait_us = submit -> AUDONE latency (queue +"
+             " scheduling + decode), NOT SPE busy\n");
+  tel_printf("#             spu_reported_us = kernel-reported cycles / 3.2GHz;"
+             " raw data, not utilization\n");
   tel_printf("# columns   : [time] CAT message | ### SEC per-second |"
              " ## ROLLING aggregates\n");
 
@@ -718,13 +768,13 @@ tel_write_second(const tel_snap_t *sn, uint32_t rel_ms)
   double fps = sn->dt_us ? (sn->glw_frames * 1000000.0 / (double)sn->dt_us)
                          : 0.0;
   int get_delta = ps3_tel.fifo_get - ps3_tel.fifo_get_prev;
-  int bursting = (ps3_tel.burst_until_ms > rel_ms);
+  int stall_marked = (ps3_tel.stall_mark_until_ms > rel_ms);
 
   tel_rel(rel_ms, ts, sizeof(ts));
 
   tel_printf("\n### SEC %u %s dt=%" PRId64 "us frames=%u fps=%.2f%s\n",
              ps3_tel.sec, ts, sn->dt_us, sn->glw_frames, fps,
-             bursting ? " [BURST]" : "");
+             stall_marked ? " [STALL-MARK]" : "");
 
   stat_fmt(b, sizeof(b), "frame_us", &sn->frame);
   tel_printf("  %s\n", b);
@@ -736,15 +786,24 @@ tel_write_second(const tel_snap_t *sn, uint32_t rel_ms)
   tel_printf("  %s\n", b);
   stat_fmt(b, sizeof(b), "vdec_submit_us", &sn->vdec_submit);
   tel_printf("  %s\n", b);
-  stat_fmt(b, sizeof(b), "vdec_audone_us", &sn->vdec_wait);
+  stat_fmt(b, sizeof(b), "audone_wait_us", &sn->vdec_wait);
   tel_printf("  %s\n", b);
   stat_fmt(b, sizeof(b), "pic_latency_us", &sn->pic_lat);
   tel_printf("  %s\n", b);
   stat_fmt(b, sizeof(b), "audio_decode_us", &sn->audio);
   tel_printf("  %s\n", b);
+  stat_fmt(b, sizeof(b), "lavc_send_us", &sn->lavc_send);
+  tel_printf("  %s\n", b);
+  stat_fmt(b, sizeof(b), "lavc_recv_us", &sn->lavc_recv);
+  tel_printf("  %s\n", b);
+  stat_fmt(b, sizeof(b), "lavc_drain_us", &sn->lavc_drain);
+  tel_printf("  %s\n", b);
 
-  tel_printf("  cpu ppu=%u%% (instrumented) spe=%u%% (lower bound)\n",
-             sn->ppu_pct, sn->spe_pct);
+  tel_printf("  lavc packets=%" PRIu64 " frames=%" PRIu64 " errors=%" PRIu64
+             " eof=%" PRIu64 "\n",
+             sn->lavc_packets, sn->lavc_frames, sn->lavc_errors, sn->lavc_eof);
+  tel_printf("  utilization: not measured (PS3 has no valid user-space PPU/SPE"
+             " counter)\n");
   tel_printf("  vdec au=%" PRIu64 " skip=%" PRIu64 " pics=%" PRIu64
              " drops=%" PRIu64 " queue=%d\n",
              sn->vdec_au, sn->vdec_skip, sn->vdec_pic, sn->vdec_drop,
@@ -778,14 +837,20 @@ tel_write_rolling(uint32_t rel_ms)
   tel_printf("  %s\n", b);
   stat_fmt(b, sizeof(b), "vdec_submit_us", &ps3_tel.t_vdec_submit);
   tel_printf("  %s\n", b);
-  stat_fmt(b, sizeof(b), "vdec_audone_us", &ps3_tel.t_vdec_wait);
+  stat_fmt(b, sizeof(b), "audone_wait_us", &ps3_tel.t_vdec_wait);
   tel_printf("  %s\n", b);
   stat_fmt(b, sizeof(b), "pic_latency_us", &ps3_tel.t_pic_lat);
   tel_printf("  %s\n", b);
-  stat_fmt(b, sizeof(b), "ppu_util_pct", &ps3_tel.t_ppu);
+  stat_fmt(b, sizeof(b), "lavc_send_us", &ps3_tel.t_lavc_send);
   tel_printf("  %s\n", b);
-  stat_fmt(b, sizeof(b), "spe_util_pct", &ps3_tel.t_spe);
+  stat_fmt(b, sizeof(b), "lavc_recv_us", &ps3_tel.t_lavc_recv);
   tel_printf("  %s\n", b);
+  stat_fmt(b, sizeof(b), "lavc_drain_us", &ps3_tel.t_lavc_drain);
+  tel_printf("  %s\n", b);
+  tel_printf("  lavc packets=%" PRIu64 " frames=%" PRIu64 " errors=%" PRIu64
+             " eof=%" PRIu64 "\n",
+             ps3_tel.t_lavc_packets, ps3_tel.t_lavc_frames,
+             ps3_tel.t_lavc_errors, ps3_tel.t_lavc_eof);
 }
 
 static void
@@ -811,16 +876,25 @@ tel_write_summary_locked(void)
   tel_printf("%s\n", b);
   stat_fmt(b, sizeof(b), "vdec_submit_us", &ps3_tel.t_vdec_submit);
   tel_printf("%s\n", b);
-  stat_fmt(b, sizeof(b), "vdec_audone_us", &ps3_tel.t_vdec_wait);
+  stat_fmt(b, sizeof(b), "audone_wait_us", &ps3_tel.t_vdec_wait);
   tel_printf("%s\n", b);
   stat_fmt(b, sizeof(b), "pic_latency_us", &ps3_tel.t_pic_lat);
   tel_printf("%s\n", b);
   stat_fmt(b, sizeof(b), "audio_decode_us", &ps3_tel.t_audio);
   tel_printf("%s\n", b);
-  stat_fmt(b, sizeof(b), "ppu_util_pct", &ps3_tel.t_ppu);
+  stat_fmt(b, sizeof(b), "lavc_send_us", &ps3_tel.t_lavc_send);
   tel_printf("%s\n", b);
-  stat_fmt(b, sizeof(b), "spe_util_pct", &ps3_tel.t_spe);
+  stat_fmt(b, sizeof(b), "lavc_recv_us", &ps3_tel.t_lavc_recv);
   tel_printf("%s\n", b);
+  stat_fmt(b, sizeof(b), "lavc_drain_us", &ps3_tel.t_lavc_drain);
+  tel_printf("%s\n", b);
+
+  tel_printf("lavc packets=%" PRIu64 " frames=%" PRIu64 " errors=%" PRIu64
+             " eof=%" PRIu64 "\n",
+             ps3_tel.t_lavc_packets, ps3_tel.t_lavc_frames,
+             ps3_tel.t_lavc_errors, ps3_tel.t_lavc_eof);
+  tel_printf("utilization: not measured (PS3 has no valid user-space PPU/SPE"
+             " counter)\n");
 
   tel_printf("vdec_au=%" PRIu64 " skipped=%" PRIu64 " pictures=%" PRIu64
              " drops=%" PRIu64 "\n",
@@ -828,7 +902,8 @@ tel_write_summary_locked(void)
              ps3_tel.t_vdec_drop);
   tel_printf("audio_frames=%" PRIu64 " underruns=%" PRIu64 "\n",
              ps3_tel.t_audio_frames, ps3_tel.t_audio_underrun);
-  tel_printf("spu_reported_busy=%" PRIu64 "us\n", ps3_tel.t_spu_busy_us);
+  tel_printf("spu_reported_us=%" PRIu64 " (cycles/3.2GHz; not utilization)\n",
+             ps3_tel.t_spu_reported_us);
   tel_printf("events_dropped=%d\n", atomic_get(&tel_ev_dropped));
   tel_printf("log: %s%s\n", ps3_tel.path,
              ps3_tel.truncated ? " (truncated)" : "");
@@ -856,6 +931,9 @@ tel_reset_locked(void)
   stat_reset(&ps3_tel.s_vdec_wait);
   stat_reset(&ps3_tel.s_pic_lat);
   stat_reset(&ps3_tel.s_audio);
+  stat_reset(&ps3_tel.s_lavc_send);
+  stat_reset(&ps3_tel.s_lavc_recv);
+  stat_reset(&ps3_tel.s_lavc_drain);
   stat_reset(&ps3_tel.t_draw);
   stat_reset(&ps3_tel.t_flip);
   stat_reset(&ps3_tel.t_wait);
@@ -864,19 +942,24 @@ tel_reset_locked(void)
   stat_reset(&ps3_tel.t_vdec_wait);
   stat_reset(&ps3_tel.t_pic_lat);
   stat_reset(&ps3_tel.t_audio);
-  stat_reset(&ps3_tel.t_ppu);
-  stat_reset(&ps3_tel.t_spe);
+  stat_reset(&ps3_tel.t_lavc_send);
+  stat_reset(&ps3_tel.t_lavc_recv);
+  stat_reset(&ps3_tel.t_lavc_drain);
 
   ps3_tel.s_vdec_au = ps3_tel.s_vdec_skip = ps3_tel.s_vdec_pic = 0;
   ps3_tel.s_vdec_drop = 0;
   ps3_tel.s_audio_frames = ps3_tel.s_audio_underrun = 0;
-  ps3_tel.s_spu_busy_us = 0;
+  ps3_tel.s_lavc_packets = ps3_tel.s_lavc_frames = 0;
+  ps3_tel.s_lavc_errors = ps3_tel.s_lavc_eof = 0;
+  ps3_tel.s_spu_reported_us = 0;
   ps3_tel.s_glw_frames = 0;
 
   ps3_tel.t_vdec_au = ps3_tel.t_vdec_skip = ps3_tel.t_vdec_pic = 0;
   ps3_tel.t_vdec_drop = 0;
   ps3_tel.t_audio_frames = ps3_tel.t_audio_underrun = 0;
-  ps3_tel.t_spu_busy_us = 0;
+  ps3_tel.t_lavc_packets = ps3_tel.t_lavc_frames = 0;
+  ps3_tel.t_lavc_errors = ps3_tel.t_lavc_eof = 0;
+  ps3_tel.t_spu_reported_us = 0;
   ps3_tel.t_glw_frames = 0;
 }
 
@@ -887,7 +970,7 @@ tel_reset_locked(void)
 int
 ps3_telemetry_active(void)
 {
-  return gconf.ps3_video_telemetry && ps3_tel.active;
+  return gconf.ps3_video_telemetry && atomic_get(&tel_active);
 }
 
 void
@@ -904,12 +987,22 @@ ps3_telemetry_begin(const char *url, struct media_pipe *mp,
 
   hts_mutex_lock(&tel_io_mutex);
 
-  if(ps3_tel.active) {
-    /* A previous session was never ended: close it cleanly. */
+  if(atomic_get(&tel_active)) {
+    /* A previous session was never ended: close it cleanly. Producers see
+     * the flag before they touch the ring or the stats from now on. */
     tel_close_locked();
-    ps3_tel.active = 0;
+    atomic_set(&tel_active, 0);
   }
 
+  /* Reset the ring while holding its leaf lock, so no producer can write an
+   * event into a half-reset session. */
+  hts_mutex_lock(&tel_ev_mutex);
+  atomic_set(&tel_ev_write, 0);
+  atomic_set(&tel_ev_read, 0);
+  atomic_set(&tel_ev_dropped, 0);
+  hts_mutex_unlock(&tel_ev_mutex);
+
+  hts_mutex_lock(&tel_mutex);
   tel_reset_locked();
 
   snprintf(ps3_tel.url, sizeof(ps3_tel.url), "%s", url ? url : "");
@@ -942,11 +1035,9 @@ ps3_telemetry_begin(const char *url, struct media_pipe *mp,
   ps3_tel.last_sec_us = ps3_tel.t_start;
   ps3_tel.last_frame_us = ps3_tel.t_start;
   ps3_tel.sec = 0;
-  ps3_tel.burst_until_ms = 0;
+  ps3_tel.stall_mark_until_ms = 0;
 
-  atomic_set(&tel_ev_write, 0);
-  atomic_set(&tel_ev_read, 0);
-  atomic_set(&tel_ev_dropped, 0);
+  hts_mutex_unlock(&tel_mutex);
 
   tel_sample_state();
 
@@ -957,7 +1048,7 @@ ps3_telemetry_begin(const char *url, struct media_pipe *mp,
   }
 
   tel_write_header_locked();
-  ps3_tel.active = 1;
+  atomic_set(&tel_active, 1);
   hts_mutex_unlock(&tel_io_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_SESSION,
@@ -977,11 +1068,9 @@ ps3_telemetry_end(void)
   int64_t now;
   uint32_t dt, rel_ms;
   uint64_t frames;
-  uint32_t ppu_avg;
-  uint32_t spe_avg;
   double dur;
 
-  if(!ps3_tel.active)
+  if(!atomic_get(&tel_active))
     return;
 
   tel_lock_init();
@@ -993,12 +1082,14 @@ ps3_telemetry_end(void)
   rel_ms = (uint32_t)((now - ps3_tel.t_start) / 1000);
 
   hts_mutex_lock(&tel_mutex);
+  /* Clear the flag while holding tel_mutex: producers re-check it here before
+   * adding to the buckets we are about to snapshot. */
+  atomic_set(&tel_active, 0);
   tel_capture_locked(dt, &sn);
-  ps3_tel.active = 0;      /* stop producers before we close the file */
   hts_mutex_unlock(&tel_mutex);
 
   hts_mutex_lock(&tel_io_mutex);
-  tel_drain_events();
+  tel_drain_events_final();
   tel_write_second(&sn, rel_ms);
   tel_write_summary_locked();
   tel_close_locked();
@@ -1006,13 +1097,13 @@ ps3_telemetry_end(void)
 
   frames = ps3_tel.t_glw_frames;
   dur = (now - ps3_tel.t_start) / 1000000.0;
-  ppu_avg = ps3_tel.t_ppu.n ? (uint32_t)(ps3_tel.t_ppu.sum / ps3_tel.t_ppu.n) : 0;
-  spe_avg = ps3_tel.t_spe.n ? (uint32_t)(ps3_tel.t_spe.sum / ps3_tel.t_spe.n) : 0;
 
   TRACE(TRACE_INFO, "TELEM",
-        "session end %.1fs frames=%" PRIu64 " (%.1ffps) ppu_avg=%u%%"
-        " spe_avg=%u%% events_dropped=%d log=%s",
-        dur, frames, dur > 0 ? frames / dur : 0.0, ppu_avg, spe_avg,
+        "session end %.1fs frames=%" PRIu64 " (%.1ffps)"
+        " lavc pkts=%" PRIu64 " frames=%" PRIu64 " err=%" PRIu64
+        " events_dropped=%d log=%s",
+        dur, frames, dur > 0 ? frames / dur : 0.0,
+        ps3_tel.t_lavc_packets, ps3_tel.t_lavc_frames, ps3_tel.t_lavc_errors,
         atomic_get(&tel_ev_dropped), ps3_tel.path);
 }
 
@@ -1031,7 +1122,7 @@ ps3_telemetry_tick(callout_t *co, void *aux)
 
   callout_arm(&tel_callout, ps3_telemetry_tick, NULL, 1);
 
-  if(!ps3_tel.active || !gconf.ps3_video_telemetry)
+  if(!atomic_get(&tel_active) || !gconf.ps3_video_telemetry)
     return;
 
   now = arch_get_ts();
@@ -1057,7 +1148,8 @@ ps3_telemetry_tick(callout_t *co, void *aux)
   }
   hts_mutex_unlock(&tel_io_mutex);
 
-  /* Stall heuristics (burst-on-stall) */
+  /* Stall heuristics: these only mark the report, they do not raise the
+   * sampling rate (there is no second, faster sampler in this build). */
   if(sn.wait.max > 100000)
     tel_stall("vsync wait max > 100 ms");
   if(sn.vdec_wait.max > 150000)
@@ -1073,13 +1165,14 @@ ps3_telemetry_tick(callout_t *co, void *aux)
   stat_fmt(b1, sizeof(b1), "frame", &sn.frame);
 
   TRACE(TRACE_INFO, "TELEM",
-        "sec=%u fps=%.1f %s draw=%uus wait=%uus ppu=%u%% spe=%u%%"
-        " vdec au=%" PRIu64 " skip=%" PRIu64 " wait=%uus q=%d"
+        "sec=%u fps=%.1f %s draw=%uus wait=%uus"
+        " lavc pkts=%" PRIu64 " frames=%" PRIu64 " err=%" PRIu64
+        " vdec au=%" PRIu64 " skip=%" PRIu64 " audone=%uus q=%d"
         " vram=%d/%dKB fifo=%x/%x mem=%d/%dKB",
         ps3_tel.sec, fps, b1,
         (unsigned)(sn.draw.n ? sn.draw.sum / sn.draw.n : 0),
         (unsigned)(sn.wait.n ? sn.wait.sum / sn.wait.n : 0),
-        sn.ppu_pct, sn.spe_pct,
+        sn.lavc_packets, sn.lavc_frames, sn.lavc_errors,
         sn.vdec_au, sn.vdec_skip,
         (unsigned)(sn.vdec_wait.n ? sn.vdec_wait.sum / sn.vdec_wait.n : 0),
         ps3_tel.pic_queue,
@@ -1095,23 +1188,35 @@ ps3_telemetry_tick(callout_t *co, void *aux)
 void
 ps3_telemetry_vdec_reset(void)
 {
+  tel_lock_init();
+  hts_mutex_lock(&tel_mutex);
   tel_vdec_info.valid = 0;
   tel_vdec_info.spus = 0;
   tel_vdec_info.is_1080p60 = 0;
+  hts_mutex_unlock(&tel_mutex);
 }
 
 int
 ps3_telemetry_vdec_is_hw(void)
 {
-  return tel_vdec_info.valid;
+  int r;
+
+  tel_lock_init();
+  hts_mutex_lock(&tel_mutex);
+  r = tel_vdec_info.valid;
+  hts_mutex_unlock(&tel_mutex);
+  return r;
 }
 
 void
 ps3_telemetry_vdec_open(int codec_id, int spu_threads, int is_1080p60)
 {
+  tel_lock_init();
+  hts_mutex_lock(&tel_mutex);
   tel_vdec_info.valid = 1;
   tel_vdec_info.spus = spu_threads;
   tel_vdec_info.is_1080p60 = is_1080p60;
+  hts_mutex_unlock(&tel_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_VDEC,
                       "vdec open codec=%s spus=%d 1080p60=%d",
@@ -1121,9 +1226,12 @@ ps3_telemetry_vdec_open(int codec_id, int spu_threads, int is_1080p60)
 void
 ps3_telemetry_audio_config(int channels, int rate, int speaker_mode)
 {
+  tel_lock_init();
+  hts_mutex_lock(&tel_mutex);
   tel_audio_ch = channels;
   tel_audio_rate = rate;
   tel_audio_mode = speaker_mode;
+  hts_mutex_unlock(&tel_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_AUDIO,
                       "audio config channels=%d rate=%d speaker=%s",
@@ -1148,6 +1256,10 @@ ps3_telemetry_glw_frame(uint32_t draw_us, uint32_t flip_us, uint32_t wait_us)
   rel_ms = (uint32_t)((now - ps3_tel.t_start) / 1000);
 
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   stat_add(&ps3_tel.s_draw, draw_us, rel_ms);
   stat_add(&ps3_tel.s_flip, flip_us, rel_ms);
   stat_add(&ps3_tel.s_wait, wait_us, rel_ms);
@@ -1161,7 +1273,7 @@ ps3_telemetry_glw_frame(uint32_t draw_us, uint32_t flip_us, uint32_t wait_us)
 
 void
 ps3_telemetry_vdec_au(uint32_t bytes, int skipped, uint32_t submit_us,
-                      uint32_t audone_us)
+                      uint32_t audone_wait_us)
 {
   uint32_t rel_ms;
 
@@ -1172,19 +1284,23 @@ ps3_telemetry_vdec_au(uint32_t bytes, int skipped, uint32_t submit_us,
   rel_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
 
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   stat_add(&ps3_tel.s_vdec_submit, submit_us, rel_ms);
-  if(audone_us)
-    stat_add(&ps3_tel.s_vdec_wait, audone_us, rel_ms);
+  if(audone_wait_us)
+    stat_add(&ps3_tel.s_vdec_wait, audone_wait_us, rel_ms);
   ps3_tel.s_vdec_au++;
   if(skipped)
     ps3_tel.s_vdec_skip++;
   hts_mutex_unlock(&tel_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_VDEC,
-                      "au bytes=%u skip=%d submit=%uus audone=%uus",
-                      bytes, skipped, submit_us, audone_us);
+                      "au bytes=%u skip=%d submit=%uus audone_wait=%uus",
+                      bytes, skipped, submit_us, audone_wait_us);
 
-  if(audone_us > 150000)
+  if(audone_wait_us > 150000)
     tel_stall("cellVdec AUDONE > 150 ms");
 }
 
@@ -1200,6 +1316,10 @@ ps3_telemetry_vdec_pic(uint32_t latency_us, int queue_len)
   rel_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
 
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   stat_add(&ps3_tel.s_pic_lat, latency_us, rel_ms);
   ps3_tel.s_vdec_pic++;
   ps3_tel.pic_queue = queue_len;
@@ -1221,6 +1341,10 @@ ps3_telemetry_audio_decode(uint32_t us, uint32_t bytes)
   rel_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
 
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   stat_add(&ps3_tel.s_audio, us, rel_ms);
   ps3_tel.s_audio_frames++;
   hts_mutex_unlock(&tel_mutex);
@@ -1238,6 +1362,10 @@ ps3_telemetry_audio_underrun(void)
 
   tel_lock_init();
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   ps3_tel.s_audio_underrun++;
   hts_mutex_unlock(&tel_mutex);
 
@@ -1251,17 +1379,28 @@ ps3_telemetry_avdiff(int code, int64_t diff_us)
     "locked", "hold", "drop", "incorrect epoch", "no lock"
   };
 
+  const char *changed = NULL;
+
   if(!ps3_telemetry_active())
     return;
 
+  tel_lock_init();
+  hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   if(code != ps3_tel.avdiff_code) {
-    const char *n = (code >= 0 && code < 5) ? names[code] : "?";
+    changed = (code >= 0 && code < 5) ? names[code] : "?";
     ps3_tel.avdiff_code = code;
-    ps3_telemetry_event(PS3_TELEM_CAT_SYNC,
-                        "avdiff code=%d (%s) diff=%" PRId64 "us",
-                        code, n, diff_us);
   }
   ps3_tel.avdiff_us = diff_us;
+  hts_mutex_unlock(&tel_mutex);
+
+  if(changed != NULL)
+    ps3_telemetry_event(PS3_TELEM_CAT_SYNC,
+                        "avdiff code=%d (%s) diff=%" PRId64 "us",
+                        code, changed, diff_us);
 }
 
 void
@@ -1277,6 +1416,10 @@ ps3_telemetry_frame_drop(int reason)
 
   tel_lock_init();
   hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
   ps3_tel.s_vdec_drop++;
   hts_mutex_unlock(&tel_mutex);
 
@@ -1287,6 +1430,9 @@ void
 ps3_telemetry_spu_report(int group_id, const char *name, int n_spus,
                          uint64_t busy_cycles, uint64_t frames)
 {
+  /* busy_cycles is defined as the sum of active cycles over all n_spus
+   * workers since the previous report. Divide by the SPU clock to get
+   * microseconds; no utilization percentage is derived from it. */
   uint64_t us = busy_cycles / 3200; /* SPU runs at 3.2 GHz */
 
   if(!ps3_telemetry_active())
@@ -1294,7 +1440,11 @@ ps3_telemetry_spu_report(int group_id, const char *name, int n_spus,
 
   tel_lock_init();
   hts_mutex_lock(&tel_mutex);
-  ps3_tel.s_spu_busy_us += us;
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
+  ps3_tel.s_spu_reported_us += us;
   hts_mutex_unlock(&tel_mutex);
 
   ps3_telemetry_event(PS3_TELEM_CAT_MISC,
@@ -1302,4 +1452,42 @@ ps3_telemetry_spu_report(int group_id, const char *name, int n_spus,
                       "cycles (%" PRIu64 "us) frames=%" PRIu64,
                       group_id, name ? name : "?", n_spus, busy_cycles, us,
                       frames);
+}
+
+void
+ps3_telemetry_lavc(uint32_t send_us, uint32_t recv_us, uint32_t drain_us,
+                   uint32_t packets, uint32_t frames, uint32_t errors,
+                   int eof)
+{
+  uint32_t rel_ms;
+
+  if(!ps3_telemetry_active())
+    return;
+
+  tel_lock_init();
+  rel_ms = (uint32_t)((arch_get_ts() - ps3_tel.t_start) / 1000);
+
+  hts_mutex_lock(&tel_mutex);
+  if(!atomic_get(&tel_active)) {
+    hts_mutex_unlock(&tel_mutex);
+    return;
+  }
+  if(send_us)
+    stat_add(&ps3_tel.s_lavc_send, send_us, rel_ms);
+  if(recv_us)
+    stat_add(&ps3_tel.s_lavc_recv, recv_us, rel_ms);
+  if(drain_us)
+    stat_add(&ps3_tel.s_lavc_drain, drain_us, rel_ms);
+  ps3_tel.s_lavc_packets += packets;
+  ps3_tel.s_lavc_frames  += frames;
+  ps3_tel.s_lavc_errors  += errors;
+  if(eof)
+    ps3_tel.s_lavc_eof++;
+  hts_mutex_unlock(&tel_mutex);
+
+  /* One event per drain, never one per packet or per decoded frame. */
+  if(eof)
+    ps3_telemetry_event(PS3_TELEM_CAT_DEMUX,
+                        "lavc drain frames=%u errors=%u us=%u",
+                        frames, errors, drain_us);
 }
