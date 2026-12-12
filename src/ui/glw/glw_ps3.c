@@ -40,6 +40,7 @@
 #include "misc/str.h"
 #include "navigator.h"
 #include "arch/arch.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 /**
  * PPU LV2 Kernel Services & RSX Graphics Subsystem Headers (PSL1GHT v2):
@@ -282,6 +283,30 @@ flip(glw_ps3_t *gp, s32 buffer)
   gcmSetFlip(ctx, buffer);
   rsxFlushBuffer(ctx);
   gcmSetWaitFlip(ctx);
+}
+
+
+/**
+ * @brief Reports RSX local memory pool occupancy for the telemetry logger.
+ *
+ * The extent pool is tracked in 16-byte blocks, so the returned values are
+ * converted to kilobytes. Safe to call from any thread; the pool lock is only
+ * held for the duration of the statistics walk.
+ */
+void
+glw_ps3_get_extent_stats(int *total_kb, int *avail_kb, int *fragments)
+{
+  int total = 0, avail = 0, frag = 0;
+
+  if(rsx_mempool != NULL) {
+    hts_mutex_lock(&rsx_mempool_lock);
+    extent_stats(rsx_mempool, &total, &avail, &frag);
+    hts_mutex_unlock(&rsx_mempool_lock);
+  }
+
+  *total_kb = total * 16 / 1024;
+  *avail_kb = avail * 16 / 1024;
+  *fragments = frag;
 }
 
 
@@ -1365,7 +1390,9 @@ glw_ps3_mainloop(glw_ps3_t *gp)
     handle_kb(gp);
 
     /* 1. Synchronize with display VSYNC */
+    int64_t t_wait = arch_get_ts();
     waitFlip();
+    uint32_t wait_us = (uint32_t)(arch_get_ts() - t_wait);
 
     /* 2. Ensure sufficient command buffer space before rendering the frame.
      * If remaining headroom is less than 0x4000 words (64KB), invoke the
@@ -1376,10 +1403,16 @@ glw_ps3_mainloop(glw_ps3_t *gp)
     }
 
     /* 3. Render UI into verified off-screen backbuffer */
+    int64_t t_draw = arch_get_ts();
     drawFrame(gp, currentBuffer, 1);
+    uint32_t draw_us = (uint32_t)(arch_get_ts() - t_draw);
 
-    /* 3. Dispatch hardware flip to scanout and flush RSX FIFO */
+    /* 4. Dispatch hardware flip to scanout and flush RSX FIFO */
+    int64_t t_flip = arch_get_ts();
     flip(gp, currentBuffer);
+    uint32_t flip_us = (uint32_t)(arch_get_ts() - t_flip);
+
+    ps3_telemetry_glw_frame(draw_us, flip_us, wait_us);
 
     currentBuffer = !currentBuffer;
     sysUtilCheckCallback();

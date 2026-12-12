@@ -29,6 +29,7 @@
 #include "htsmsg/htsmsg_store.h"
 #include "settings.h"
 #include "misc/minmax.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 #include <libavutil/avutil.h>
 #include <libavcodec/avcodec.h>
@@ -682,6 +683,7 @@ audio_process_audio(audio_decoder_t *ad, media_buf_t *mb)
      * If the decoder's internal buffers are full (AVERROR(EAGAIN)), drain
      * all reconstructed frames first and retry packet submission.
      */
+    int64_t t_decode = arch_get_ts();
     int send_ret = avcodec_send_packet(ctx, &mb->mb_pkt);
     if(send_ret == AVERROR(EAGAIN)) {
       while(avcodec_receive_frame(ctx, frame) == 0) {
@@ -697,6 +699,9 @@ audio_process_audio(audio_decoder_t *ad, media_buf_t *mb)
       audio_handle_frame(ad, mp, mq, ctx, frame, mb);
       av_frame_unref(frame);
     }
+
+    ps3_telemetry_audio_decode((uint32_t)(arch_get_ts() - t_decode),
+                               mb->mb_size);
 
     update_abitrate(mp, mq, mb->mb_size, ad);
     return 0;

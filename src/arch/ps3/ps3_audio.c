@@ -42,6 +42,7 @@
 #include "settings.h"
 #include "media/media.h"
 #include "audio2/audio.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 #define PS3_AUDIO_MODE_AUTO_71   0
 #define PS3_AUDIO_MODE_51        1
@@ -231,6 +232,8 @@ ps3_audio_reconfig(audio_decoder_t *ad)
         "PS3 audio port %d opened (%d channels, %d blocks)",
         d->port_num, d->channels, d->audio_blocks);
 
+  ps3_telemetry_audio_config(d->channels, ad->ad_out_sample_rate, ps3_speaker_mode);
+
   /* Query mapped ring-buffer layout and register notify event queue */
   audioGetPortConfig(d->port_num, &d->config);
   audioCreateNotifyEventQueue(&d->snd_queue, &d->snd_queue_key);
@@ -302,8 +305,10 @@ ps3_audio_deliver(audio_decoder_t *ad, int samples, int64_t pts, int epoch)
 
   sys_event_t event;
   int ret = sysEventQueueReceive(d->snd_queue, &event, 20 * 1000);
-  if(ret)
+  if(ret) {
     TRACE(TRACE_ERROR, "PS3AUDIO", "Audio queue timeout");
+    ps3_telemetry_audio_underrun();
+  }
 
   float *buf = (float *)(intptr_t)d->config.audioDataStart;
   int current_block = *(uint64_t *)(intptr_t)d->config.readIndex;

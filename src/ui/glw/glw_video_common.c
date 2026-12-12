@@ -31,6 +31,7 @@
 #include "glw_video_overlay.h"
 #include "glw_renderer.h"
 #include "glw_texture.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 static int glw_video_input(const frame_info_t *info, void *opaque);
 static int glw_set_video_codec(uint32_t type, media_codec_t *mc, void *opaque,
@@ -250,6 +251,8 @@ glw_video_compute_avdiff(glw_root_t *gr, media_pipe_t *mp,
 
   hts_mutex_unlock(&mp->mp_clock_mutex);
 
+  ps3_telemetry_avdiff(code, gv->gv_avdiff);
+
 
   if(gconf.enable_detailed_avdiff) {
     static int64_t lastpts, lastaclock, lastclock;
@@ -405,6 +408,7 @@ glw_video_newframe_blend(glw_video_t *gv, video_decoder_t *vd, int flags,
 	if(code == AVDIFF_CATCH_UP && sb != NULL) {
 	  gv->gv_sa = NULL;
 	  release(gv, sa, &gv->gv_decoded_queue);
+	  ps3_telemetry_frame_drop(PS3_TELEM_DROP_AVDIFF);
 	  kalman_init(&gv->gv_avfilter);
 	  goto again;
 	}

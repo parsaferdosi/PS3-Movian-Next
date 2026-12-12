@@ -75,6 +75,7 @@
 #include "fileaccess/fileaccess.h"
 #include "arch/halloc.h"
 #include "ps3.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 extern int sysUtilGetSystemParamInt(int, int *);
 
@@ -645,6 +646,8 @@ static void
 ps3_dev_opts(void (*addopt)(const char *title, const char *id, int *valp))
 {
   addopt("Don't overwrite SFO file", "no_sfo_overwrite", &no_sfo_overwrite);
+  addopt("Per-video telemetry log", "ps3_video_telemetry",
+         &gconf.ps3_video_telemetry);
 }
 
 /**
@@ -684,6 +687,9 @@ main(int argc, char **argv)
   tempprop = prop_create(sysprop, "temp");
   hddprop = prop_create(sysprop, "hdd");
   callout_arm(&memlogger, memlogger_fn, NULL, 1);
+
+  /* Arm the 1 Hz per-video telemetry sampler (no-op until a session starts) */
+  ps3_telemetry_init();
 
 #if ENABLE_PS3_VDEC
   TRACE(TRACE_DEBUG, "SPU", "Initializing SPUs");

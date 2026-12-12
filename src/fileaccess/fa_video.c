@@ -40,6 +40,7 @@
 #include "i18n.h"
 #include "metadata/playinfo.h"
 #include "usage.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 #if ENABLE_METADATA
 #include "fa_probe.h"
@@ -119,6 +120,9 @@ video_seek(AVFormatContext *fctx, media_pipe_t *mp, media_buf_t **mbp,
   if(av_seek_frame(fctx, -1, pos, AVSEEK_FLAG_BACKWARD)) {
     TRACE(TRACE_ERROR, "Video", "Seek failed");
   }
+
+  ps3_telemetry_event(PS3_TELEM_CAT_DEMUX, "seek %s to %.2fs", txt,
+                      (pos - start_time) / 1000000.0);
 
   mp->mp_video.mq_seektarget = pos;
   mp->mp_audio.mq_seektarget = pos;
@@ -254,6 +258,7 @@ video_player_loop(AVFormatContext *fctx, media_codec_t **cwvec,
 	if(av_strerror(r, buf, sizeof(buf)))
 	  snprintf(buf, sizeof(buf), "Error %d", r);
 	TRACE(TRACE_DEBUG, "Video", "Playback reached EOF: %s (%d)", buf, r);
+	ps3_telemetry_event(PS3_TELEM_CAT_DEMUX, "eof (%d): %s", r, buf);
 	mb = MB_SPECIAL_EOF;
 	mp->mp_eof = 1;
 	continue;
@@ -851,6 +856,10 @@ be_file_playvideo_fh(const char *url, media_pipe_t *mp,
   int has_video_stream = 0;
   int unsupported_video_codec_id = 0;
 
+  /* Forget any cellVdec instance reported by a previous playback session so
+   * the telemetry header can tell hardware from software decoding. */
+  ps3_telemetry_vdec_reset();
+
   for(i = 0; i < fctx->nb_streams; i++) {
     char str[256];
     media_codec_params_t mcp = {0};
@@ -1093,11 +1102,38 @@ be_file_playvideo_fh(const char *url, media_pipe_t *mp,
   playinfo_register_play(va.canonical_url, 0);
   prop_set(mp->mp_prop_root, "loading", PROP_SET_INT, 0);
 
+  /**
+   * Start the per-video telemetry session (disabled by default via
+   * Settings -> Developer -> Per-video telemetry log). The video decoder was
+   * created above, so the cellVdec instance details are already available.
+   */
+  {
+    AVStream *vst = mp->mp_video.mq_stream >= 0 ?
+      fctx->streams[mp->mp_video.mq_stream] : NULL;
+    double fps = 0.0;
+
+    if(vst != NULL) {
+      AVRational r = av_guess_frame_rate(fctx, vst, NULL);
+      if(r.num > 0 && r.den > 0)
+        fps = av_q2d(r);
+    }
+
+    ps3_telemetry_begin(url, mp, fctx->iformat->name,
+                        vst ? avcodec_get_name(vst->codecpar->codec_id) : "none",
+                        vst ? vst->codecpar->width : 0,
+                        vst ? vst->codecpar->height : 0,
+                        fps, ps3_telemetry_vdec_is_hw());
+  }
+
   event_t *e;
   e = video_player_loop(fctx, cwvec, mp, va.flags, errbuf, errlen,
 			va.canonical_url, freetype_context, si, ci,
 			cwvec_size, fh, va.resume_mode, va.title, vpi,
                         va.origin);
+
+  /* Close the session before tearing the pipeline down so the final report
+   * includes the last partial second. */
+  ps3_telemetry_end();
 
   video_playback_info_invoke(VPI_STOP, vpi, mp->mp_prop_root, va.origin);
   htsmsg_release(vpi);

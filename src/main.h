@@ -259,6 +259,9 @@ typedef struct gconf {
   int enable_touch_debug;
   int enable_MediaCodec_debug;
 
+  /* PS3: write a per-video telemetry log next to the playing file */
+  int ps3_video_telemetry;
+
 #if ENABLE_BITTORRENT
   int enable_torrent_debug;
   int enable_torrent_tracker_debug;

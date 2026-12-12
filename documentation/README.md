@@ -98,6 +98,7 @@ documentation/
 | [ADR-0004](adr/ADR-0004-rsx-scope-v1-output-only.md) | دامنهٔ RSX در v1: فقط خروجی و رنگ | Accepted |
 | [ADR-0005](adr/ADR-0005-8bit-first-10bit-phase2.md) | اول ۸بیت، ۱۰بیت فاز دوم با کرنل پارامتری | Accepted |
 | [ADR-0006](adr/ADR-0006-repo-and-docs-workflow.md) | راهبرد ریپو، برنچ و گردش‌کار مستندات | Accepted |
+| [ADR-0007](adr/ADR-0007-per-video-telemetry-log.md) | لاگ تلمتری هر ویدیو روی PS3 (PPU/SPE، فریم‌تایم و ردیابی رویداد) | Accepted |
 
 ## فهرست Handoverها
 
@@ -105,6 +106,7 @@ documentation/
 |---|---|---|
 | [HO-0001](handover/HO-0001-bootstrap-fork-and-docs.md) | راه‌اندازی fork، برنچ `ps3_HEVC` و ساختار مستندات | 2026-12-11 |
 | [HO-0002](handover/HO-0002-remove-stray-private-repo.md) | حذف ریپوی خالی باقی‌مانده | 2026-12-11 |
+| [HO-0003](handover/HO-0003-per-video-telemetry.md) | تلمتری هر ویدیو روی PS3 (PPU/SPE، فریم‌تایم، ردیابی رویداد) | 2026-12-12 |
 
 ## افزودن سند جدید
 

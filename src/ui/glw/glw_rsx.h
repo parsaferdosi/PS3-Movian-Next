@@ -160,5 +160,8 @@ void glw_rtt_destroy(struct glw_root *gr, glw_rtt_t *grtt);
 int rsx_alloc(int size, int alignment);
 void rsx_free(int pos, int size);
 
+/* VRAM extent pool occupancy, values in kilobytes (for the telemetry logger) */
+void glw_ps3_get_extent_stats(int *total_kb, int *avail_kb, int *fragments);
+
 extern char *rsx_address;
 #define rsx_to_ppu(pos) ((void *)(rsx_address + (pos)))

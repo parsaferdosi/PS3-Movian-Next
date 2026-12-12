@@ -135,6 +135,7 @@ typedef struct _vdec_mpeg2_info _vdec_mpeg2_info;
 #include "video/h264_annexb.h"
 #include "video/h264_parser.h"
 #include "ui/glw/glw_rsx.h"
+#include "arch/ps3/ps3_telemetry.h"
 
 #define VDEC_DETAILED_DEBUG 0
 
@@ -145,6 +146,7 @@ LIST_HEAD(vdec_pic_list, vdec_pic);
 
 typedef struct pktmeta {
   int64_t user_time;
+  int64_t submit_ts;
   int epoch;
   char aspect_override;
   char skip : 1;
@@ -807,6 +809,7 @@ picture_out(vdec_decoder_t *vdd)
 
   LIST_INSERT_SORTED(&vdd->pictures, vp, link, vp_cmp, vdec_pic_t);
   vdd->num_pictures++;
+
   if(vdd->max_order != -1) {
     if(vp->order > vdd->max_order) {
       vdd->flush_to = vdd->max_order;
@@ -816,6 +819,12 @@ picture_out(vdec_decoder_t *vdd)
     vdd->max_order = vp->order;
   }
   hts_mutex_unlock(&vdd->mtx);
+
+  if(pm->submit_ts > 0) {
+    int64_t lat = arch_get_ts() - pm->submit_ts;
+    if(lat > 0 && lat < 60000000LL)
+      ps3_telemetry_vdec_pic((uint32_t)lat, vdd->num_pictures);
+  }
 
 }
 
@@ -943,17 +952,24 @@ submit_au(vdec_decoder_t *vdd, struct vdec_au *au, void *data, size_t len,
   }
 
   vdd->submitted_au = 1;
+  int64_t t_submit = arch_get_ts();
   int r = vdec_decode_au(vdd->handle, 
 			 drop_non_ref ? VDEC_DECODER_MODE_SKIP_NON_REF : 
 			 VDEC_DECODER_MODE_NORMAL, au);
-    
+  uint32_t submit_us = (uint32_t)(arch_get_ts() - t_submit);
+  uint32_t audone_us = 0;
+
   if(r == 0) {
+    int64_t t_wait = arch_get_ts();
     while(vdd->submitted_au) {
       if(hts_cond_wait_timeout(&vdd->audone, &vdd->mtx, 5000)) {
 	panic("Cell video decoder lockup");
       }
     }
+    audone_us = (uint32_t)(arch_get_ts() - t_wait);
   }
+
+  ps3_telemetry_vdec_au((uint32_t)len, drop_non_ref, submit_us, audone_us);
 
   if(data == NULL) {
     // When we want to flush out all frames from the decoder
@@ -1068,6 +1084,7 @@ decoder_decode(struct media_codec *mc, struct video_decoder *vd,
   pm->flush = vdd->do_flush;
   vdd->do_flush = 0;
   pm->user_time = mb->mb_user_time;
+  pm->submit_ts = arch_get_ts();
   pm->drive_clock = mb->mb_drive_clock;
   pm->aspect_override = mb->mb_aspect_override;
   pm->disable_deinterlacer = mb->mb_disable_deinterlacer;
@@ -1490,6 +1507,8 @@ video_ps3_vdec_codec_create(media_codec_t *mc, const media_codec_params_t *mcp,
   TRACE(TRACE_DEBUG, "VDEC", 
 	"Cell accelerated codec created using %d bytes of RAM",
 	dec_attr.mem_size);
+
+  ps3_telemetry_vdec_open(mc->codec_id, spu_threads, vdd->is_1080p_high_fps);
 
   mc->opaque = vdd;
   mc->decode = decoder_decode;

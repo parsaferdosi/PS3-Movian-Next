@@ -806,6 +806,7 @@ SRCS += src/arch/ps3/ps3_main.c \
 	src/arch/ps3/ps3_trap.c \
 	src/arch/ps3/ps3_vdec.c \
 	src/arch/ps3/ps3_audio.c \
+	src/arch/ps3/ps3_telemetry.c \
 	src/arch/ps3/ps3_tlsf.c \
 	src/networking/net_psl1ght.c \
 	src/networking/asyncio_posix.c \
