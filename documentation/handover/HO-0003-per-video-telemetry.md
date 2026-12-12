@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-12
 - **Branch:** `ps3_HEVC`
-- **Commits:** `feat(telemetry): per-video PPU/SPE and frame-timing log`
+- **Commits:** `3d89d4e19` feat(telemetry): per-video PPU/SPE, frame-timing and event log؛
+  `7b212cf30` docs(readme): init git submodules before building
 - **WP/Gate:** ابزار توسعه (پیش‌نیاز WPهای SPE/HEVC) / —
 - **ADR:** ADR-0007
 - **Skills used:** `ponytail` (کوچک‌ترین تغییر کافی و بدون ترد جدید)، `typescript-patterns` استفاده نشد (C)، `verification-loop` برای چرخهٔ بیلد/بازبینی.
@@ -57,6 +58,19 @@ build/movian.elf                          → 19,418,472 بایت
 - بیلد روی SDK هرمل محلی `./ps3dev` (PPU GCC 13.2.0، PSL1GHT v2، nightly-2026-11-05) انجام شد.
 - در این کلون هر دو submodule (`gumbo-parser`, `rtmpdump`) خالی بودند و ابتدا init شدند؛
   این مورد قبل از اولین بیلد لازم است و در `README` بیلد هم پوشش داده می‌شود.
+
+### استقرار روی کنسول (FTP، PS3 در `192.168.1.39`)
+
+```text
+build/movian-next-20261212_211130.pkg      → /dev_hdd0/packages/  (8,194,480 بایت)
+build/pkg/USRDIR/EBOOT.BIN                 → /dev_hdd0/game/HTSS00004/USRDIR/  (8,178,784 بایت)
+build/PARAM.SFO                            → /dev_hdd0/game/HTSS00004/
+بازخوانی با TYPE I و مقایسهٔ SHA256        → 5b5ccfcf...e73c82 مطابق فایل محلی (تأیید صحت انتقال)
+```
+
+- اعلان روی صفحهٔ کنسول با webMAN MOD (`/popup.ps3`) ارسال شد (HTTP 200).
+- نکتهٔ عملیاتی: دانلود تأییدی از FTP باید با `-Q "TYPE I"` انجام شود؛ حالت پیش‌فرض ASCII
+  بایت‌های فایل را تغییر می‌دهد و هش را نامطابق نشان می‌دهد.
 
 ## Tests not run (reason)
 
