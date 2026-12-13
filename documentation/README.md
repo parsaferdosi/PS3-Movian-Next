@@ -119,6 +119,7 @@ documentation/
 | [HO-0004](handover/HO-0004-telemetry-metric-accuracy.md) | بازبینی دقت Telemetry: حذف درصدها، پوشش libav، اصلاح همزمانی | 2026-12-12 |
 | [HO-0005](handover/HO-0005-developer-settings-access.md) | قابل دسترس کردن تنظیمات توسعهدهنده از منوی Settings | 2026-12-13 |
 | [HO-0006](handover/HO-0006-rules-and-changelog-move.md) | تغییر نام قوانین به `AGENTS.md` و انتقال blueprint به `documentation/CHANGELOG.md` | 2026-12-13 |
+| [HO-0007](handover/HO-0007-telemetry-sampler-i-o-fix.md) | اصلاح Sampler تلمتری: حذف I/O فایل از ترد ۱Hz | 2026-12-13 |
 
 ## افزودن سند جدید
 

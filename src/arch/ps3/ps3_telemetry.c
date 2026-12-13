@@ -88,12 +88,20 @@ typedef struct tel_snap {
 
 static atomic_t tel_active;
 
+/* The report is buffered in RAM and written once when the session ends.
+ * Writing to the memory stick (or waiting on a lock held by a writer) from
+ * inside the 1 Hz callout stalled that thread for 50-60 seconds in testing,
+ * which destroyed the sampling cadence. Keeping all report I/O out of the
+ * sampler makes each ### SEC block a real one-second bucket. */
+static char *tel_out;
+static size_t tel_out_len;
+static size_t tel_out_cap;
+
 static struct {
   int inited;
   int truncated;
   void *fh;
   char path[512];
-  uint32_t bytes;
 
   int64_t t_start;
   int64_t last_sec_us;
@@ -307,35 +315,72 @@ stat_fold(tel_stat_t *dst, const tel_stat_t *src)
 /* ------------------------------------------------------------------ */
 
 static void
+tel_reset_buffer(void)
+{
+  free(tel_out);
+  tel_out = NULL;
+  tel_out_len = 0;
+  tel_out_cap = 0;
+}
+
+/* Called with tel_io_mutex held. The only file I/O of the whole session:
+ * one write of the complete buffered report, then close. */
+static void
 tel_close_locked(void)
 {
   if(ps3_tel.fh != NULL) {
+    if(tel_out_len > 0 &&
+       fa_write(ps3_tel.fh, tel_out, tel_out_len) != (int)tel_out_len) {
+      TRACE(TRACE_ERROR, "TELEM", "Failed to write telemetry log %s",
+            ps3_tel.path);
+    }
     fa_close(ps3_tel.fh);
     ps3_tel.fh = NULL;
   }
+  tel_reset_buffer();
 }
 
 static void
 tel_write(const char *buf, size_t len)
 {
-  if(ps3_tel.fh == NULL || len == 0)
+  static const char note[] =
+    "\n# [truncated: telemetry log size cap reached]\n";
+  size_t need;
+
+  if(len == 0 || ps3_tel.truncated)
     return;
 
-  if(ps3_tel.bytes + len > TEL_MAX_BYTES) {
-    static const char note[] =
-      "\n# [truncated: telemetry log size cap reached]\n";
-    fa_write(ps3_tel.fh, note, sizeof(note) - 1);
-    tel_close_locked();
+  if(tel_out_len + len > TEL_MAX_BYTES) {
+    /* Keep the truncation marker inside the cap if there is room. */
+    if(tel_out_len + sizeof(note) - 1 <= TEL_MAX_BYTES) {
+      memcpy(tel_out + tel_out_len, note, sizeof(note) - 1);
+      tel_out_len += sizeof(note) - 1;
+    }
     ps3_tel.truncated = 1;
     return;
   }
 
-  if(fa_write(ps3_tel.fh, buf, len) != (int)len) {
-    tel_close_locked();
-    ps3_tel.truncated = 1;
-    return;
+  need = tel_out_len + len;
+  if(need > tel_out_cap) {
+    size_t cap = tel_out_cap ? tel_out_cap : 16384;
+    char *p;
+
+    while(cap < need)
+      cap *= 2;
+    if(cap > TEL_MAX_BYTES)
+      cap = TEL_MAX_BYTES;
+
+    p = realloc(tel_out, cap);
+    if(p == NULL) {
+      ps3_tel.truncated = 1;
+      return;
+    }
+    tel_out = p;
+    tel_out_cap = cap;
   }
-  ps3_tel.bytes += len;
+
+  memcpy(tel_out + tel_out_len, buf, len);
+  tel_out_len += len;
 }
 
 static void
@@ -407,7 +452,6 @@ tel_open_in(const char *dir, const char *stem)
 
   snprintf(ps3_tel.path, sizeof(ps3_tel.path), "%s", path);
   ps3_tel.fh = fh;
-  ps3_tel.bytes = 0;
   ps3_tel.truncated = 0;
   return 0;
 }
@@ -745,6 +789,8 @@ tel_write_header_locked(void)
              " scheduling + decode), NOT SPE busy\n");
   tel_printf("#             spu_reported_us = kernel-reported cycles / 3.2GHz;"
              " raw data, not utilization\n");
+  tel_printf("# buffering : report is held in RAM and flushed once at session"
+             " end (no file I/O in the 1 Hz sampler)\n");
   tel_printf("# columns   : [time] CAT message | ### SEC per-second |"
              " ## ROLLING aggregates\n");
 
@@ -854,9 +900,10 @@ tel_write_rolling(uint32_t rel_ms)
 }
 
 static void
-tel_write_summary_locked(void)
+tel_write_summary_locked(int64_t dur_us)
 {
-  int64_t dur_us = arch_get_ts() - ps3_tel.t_start;
+  /* dur_us comes from the same timestamp used by the TRACE line, so the
+   * file and movian-0.log cannot disagree after a slow flush. */
   double dur = dur_us / 1000000.0;
   char b[256];
 
@@ -988,10 +1035,13 @@ ps3_telemetry_begin(const char *url, struct media_pipe *mp,
   hts_mutex_lock(&tel_io_mutex);
 
   if(atomic_get(&tel_active)) {
-    /* A previous session was never ended: close it cleanly. Producers see
-     * the flag before they touch the ring or the stats from now on. */
+    /* A previous session was never ended: flush and close it cleanly.
+     * Producers see the flag before they touch the ring or the stats. */
     tel_close_locked();
     atomic_set(&tel_active, 0);
+  } else {
+    /* Discard any buffer left over from an aborted session. */
+    tel_reset_buffer();
   }
 
   /* Reset the ring while holding its leaf lock, so no producer can write an
@@ -1091,7 +1141,7 @@ ps3_telemetry_end(void)
   hts_mutex_lock(&tel_io_mutex);
   tel_drain_events_final();
   tel_write_second(&sn, rel_ms);
-  tel_write_summary_locked();
+  tel_write_summary_locked(now - ps3_tel.t_start);
   tel_close_locked();
   hts_mutex_unlock(&tel_io_mutex);
 
@@ -1130,12 +1180,12 @@ ps3_telemetry_tick(callout_t *co, void *aux)
   if(dt == 0)
     dt = 1;
   ps3_tel.last_sec_us = now;
-  ps3_tel.sec++;
   rel_ms = (uint32_t)((now - ps3_tel.t_start) / 1000);
 
   tel_sample_state();
 
   hts_mutex_lock(&tel_mutex);
+  ps3_tel.sec++;
   tel_capture_locked(dt, &sn);
   hts_mutex_unlock(&tel_mutex);
 
