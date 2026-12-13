@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Branch:** `ps3_HEVC`
-- **Commits:** `<pending>`
+- **Commits:** `4bf20db9d` docs: rename rules to AGENTS.md and move old blueprint to documentation/CHANGELOG.md
 - **WP/Gate:** مستندات / قانون دوم / —
 - **ADR:** ADR-0006 (تازهای نیاز نیست؛ جابهجایی فایل و بهروزرسانی ارجاعها است)
 - **Skills used:** `ponytail` (کمترین تغییر: جابهجایی فایل + اصلاح ارجاعها)، `verification-loop` (بیلد و بررسی ارجاعها).
