@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Branch:** `ps3_HEVC`
-- **Commits:** `<pending>`
+- **Commits:** `d4824da8d` fix(telemetry): buffer report in RAM and flush once at session end
 - **WP/Gate:** ابزار توسعه / کیفیت اندازهگیری / —
 - **ADR:** ADR-0007 (همان ADR درجا بازبینی شد؛ تصمیم معماری جدیدی نیست)
 - **Skills used:** `diagnosing-bugs` (ردگیری علت توقف ۵۰–۶۰ ثانهای)، `ponytail` (کوچکترین تغییر: بافر حافظهای بجای ترد جدید)، `verification-loop` (بیلد + غربال warning).
