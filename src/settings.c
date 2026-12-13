@@ -1436,7 +1436,7 @@ settings_init(void)
   gconf.settings_look_and_feel =
     prop_concat_create(prop_create(lnf, "nodes"));
 
-  // Developer settings, only available via its URI
+  // Developer settings (reachable from this list, with settings:dev kept as URL)
 
   init_dev_settings();
 
@@ -1553,8 +1553,12 @@ set_netlog(void *opaque, const char *str)
 static void
 init_dev_settings(void)
 {
-  gconf.settings_dev = settings_add_dir(prop_create_root(NULL),
-				  _p("Developer settings"), NULL, NULL,
+  /* Developer settings stay a separate page (settings:dev) but are now a
+   * regular entry in the main Settings list so a developer can reach all of
+   * them from Home -> Settings without knowing the hidden URI. */
+  gconf.settings_dev = settings_add_dir(NULL,
+				  _p("Developer settings"), NULL,
+				  "skin://icons/ic_extension_48px.svg",
 				  _p("Settings useful for developers"),
 				  "settings:dev");
 
