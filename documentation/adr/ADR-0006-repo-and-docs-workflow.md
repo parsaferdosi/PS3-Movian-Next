@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-11
 - **Deciders:** مالک پروژه
-- **Related:** `agent.md`، `documentation/README.md`، roadmap §3، §6
+- **Related:** `AGENTS.md`، `documentation/README.md`، roadmap §3، §6
 - **Supersedes:** —
 
 ## Context
@@ -25,7 +25,7 @@
    - `documentation/project/` → نقشهٔ معماری (FROZEN، تغییر ممنوع)
    - `documentation/adr/` → تصمیم‌های معماری (زنده، تغییر با ADR جدید)
    - `documentation/handover/` → گزارش هر تغییر (فقط افزودنی)
-   - `agent.md` در ریشه → قوانین لازم‌الاجرا برای هر ایجنت
+   - `AGENTS.md` در ریشه → قوانین لازم‌الاجرا برای هر ایجنت
 4. **گیت‌ها به‌عنوان نقاط تصمیم:** G0–G6 در نقشه، هر کدام یک Handover + در صورت لزوم ADR تولید می‌کنند. عبور نکردن از گیت یعنی توقف، نه ادامهٔ خوش‌بینانه.
 5. **هر تغییر = یک Handover.** شماره‌ها پیوسته و بدون بازاستفاده.
 

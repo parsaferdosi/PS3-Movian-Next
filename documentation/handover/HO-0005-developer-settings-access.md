@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Branch:** `ps3_HEVC`
-- **Commits:** `<pending>`
+- **Commits:** `fb7f28d32` fix(settings): expose Developer settings in the main Settings list
 - **WP/Gate:** ابزار توسعه / دسترسی به تنظیمات / —
 - **ADR:** — (تغییری در تصمیم معماری نیست؛ فقط یک ورودی به صفحهٔ موجود اضافه شد)
 - **Skills used:** `ponytail` (کمترین تغییر: تبدیل والد ریشه به والد پیشفرض)، `verification-loop` (بیلد + غربال warning).

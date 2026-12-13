@@ -1,12 +1,13 @@
 # documentation — نقشهٔ اسناد پروژه `ps3_HEVC`
 
-> هر ایجنت قبل از هر کاری این فایل را می‌خواند. قوانین کامل در [`../agent.md`](../agent.md) است.
+> هر ایجنت قبل از هر کاری این فایل را می‌خواند. قوانین کامل در [`../AGENTS.md`](../AGENTS.md) است.
 
 ## ساختار
 
 ```
 documentation/
 ├── README.md                     ← همین فایل (راهنما و فهرست)
+├── CHANGELOG.md                  ← سابقهٔ modernization blueprint (پیشتر AGENTS.md در ریشه)
 ├── project/
 │   └── ps3-hevc-spe-roadmap.md   ← نقشهٔ معماری مرجع (FROZEN)
 ├── adr/                          ← تصمیم‌های معماری (زنده)
@@ -17,9 +18,13 @@ documentation/
     └── HO-0001-...md
 ```
 
+> **تغییر نام:** قوانین پروژه از `agent.md` به `AGENTS.md` در ریشه تغییر نام یافتند و blueprint قدیمی
+> `AGENTS.md` به `documentation/CHANGELOG.md` منتقل شد. در Handover و ADRهای قدیمی، منظور از
+> `agent.md` همان `AGENTS.md` فعلی است؛ متن تاریخی آنها بازنویسی نشده است.
+
 ## ترتیب مطالعهٔ اجباری
 
-1. `agent.md` (ریشهٔ ریپو)
+1. `AGENTS.md` (ریشهٔ ریپو)
 2. همین فایل
 3. `project/ps3-hevc-spe-roadmap.md`
 4. `adr/` — به ترتیب شماره، وضعیت `Accepted` و `Superseded` را جدی بگیر
@@ -112,6 +117,8 @@ documentation/
 | [HO-0002](handover/HO-0002-remove-stray-private-repo.md) | حذف ریپوی خالی باقی‌مانده | 2026-12-11 |
 | [HO-0003](handover/HO-0003-per-video-telemetry.md) | تلمتری هر ویدیو روی PS3 (PPU/SPE، فریم‌تایم، ردیابی رویداد) | 2026-12-12 |
 | [HO-0004](handover/HO-0004-telemetry-metric-accuracy.md) | بازبینی دقت Telemetry: حذف درصدها، پوشش libav، اصلاح همزمانی | 2026-12-12 |
+| [HO-0005](handover/HO-0005-developer-settings-access.md) | قابل دسترس کردن تنظیمات توسعهدهنده از منوی Settings | 2026-12-13 |
+| [HO-0006](handover/HO-0006-rules-and-changelog-move.md) | تغییر نام قوانین به `AGENTS.md` و انتقال blueprint به `documentation/CHANGELOG.md` | 2026-12-13 |
 
 ## افزودن سند جدید
 

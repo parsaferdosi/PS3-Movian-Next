@@ -231,7 +231,8 @@ Alternatively, drag and drop `build/movian-next.pkg` directly into the RPCS3 mai
 ```
 movian/
 ├── Makefile                     # Monolithic single-stage build orchestrator
-├── AGENTS.md                    # Modernization tracking and architecture blueprints
+├── AGENTS.md                    # قوانین لازمالاجرای پروژه (پیشتر agent.md)
+├── documentation/CHANGELOG.md   # سابقهٔ modernization blueprint (پیشتر AGENTS.md)
 ├── README.md                    # Project documentation
 ├── res/                         # Raw resources and shaders
 │   └── shaders/                 # Vertex and fragment programs (RSX / GLSL)
